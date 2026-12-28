@@ -1,0 +1,85 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+
+jobs:
+  deb-appimage-tar:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y cmake g++ qt6-base-dev libx11-dev libgl1-mesa-dev libfuse2t64
+      - run: |
+          VERSION=${GITHUB_REF_NAME#v}
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DAPP_VERSION=$VERSION
+          cmake --build build -j4
+          cd build && cpack -G "DEB;TGZ" && cd ..
+          DESTDIR=$PWD/AppDir cmake --install build
+          base=https://github.com/linuxdeploy
+          wget -q $base/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          wget -q $base/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy*.AppImage
+          # AppImage needs both programs in usr/bin
+          rm AppDir/usr/bin/dcquestcompleter
+          mv AppDir/usr/lib/*/dcquestcompleter/* AppDir/usr/bin/
+          ln -s DCQuestCompleter AppDir/usr/bin/dcquestcompleter
+          QMAKE=/usr/lib/qt6/bin/qmake ./linuxdeploy-x86_64.AppImage --appdir AppDir --plugin qt \
+            -e AppDir/usr/bin/DCQuestCompleter -d packaging/dcquestcompleter.desktop --output appimage
+          mkdir out && cp build/*.deb build/*.tar.gz DCQuestCompleter*.AppImage out/
+      - uses: actions/upload-artifact@v4
+        with: { name: ubuntu, path: out }
+
+  rpm:
+    runs-on: ubuntu-24.04
+    container: fedora:latest
+    steps:
+      - run: dnf install -y git cmake gcc-c++ make qt6-qtbase-devel libX11-devel rpm-build
+      - uses: actions/checkout@v4
+      - run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DAPP_VERSION=${GITHUB_REF_NAME#v}
+          cmake --build build -j4
+          cd build && cpack -G RPM
+      - uses: actions/upload-artifact@v4
+        with: { name: fedora, path: build/*.rpm }
+
+  arch:
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm git base-devel cmake qt6-base libx11
+      - uses: actions/checkout@v4
+      - run: |
+          useradd -m builder && chown -R builder .
+          VERSION=${GITHUB_REF_NAME#v}
+          su builder -c "cd packaging && APP_VERSION=${VERSION//-/_} makepkg --noconfirm"
+      - uses: actions/upload-artifact@v4
+        with: { name: arch, path: packaging/*.pkg.tar.zst }
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with: { version: '6.8.*', arch: win64_msvc2022_64 }
+      - shell: pwsh
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release
+          New-Item -ItemType Directory out
+          Compress-Archive build/Release/* out/DCQuestCompleter-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: out }
+
+  publish:
+    needs: [deb-appimage-tar, rpm, arch, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease --title "$GITHUB_REF_NAME (Linux)" --notes "Linux works with the official Discord client only, not Vesktop. See README."
+          gh release upload "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --clobber
