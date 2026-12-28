@@ -5,7 +5,7 @@ pkgdesc="Dummy game launcher for Discord quests"
 arch=('x86_64')
 url="https://github.com/Gerxok/DCQuestCompleter"
 license=('MIT')
-depends=('qt6-base')
+depends=('qt6-base' 'libx11')
 makedepends=('cmake')
 options=('!debug')
 

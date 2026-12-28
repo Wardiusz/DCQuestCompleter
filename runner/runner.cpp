@@ -23,14 +23,45 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     return 0;
 }
 #else
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #include <csignal>
+#include <string>
 #include <sys/prctl.h>
 #include <unistd.h>
 
-int main() {
+int main(int, char* argv[]) {
     std::signal(SIGTERM, [](int) { _exit(0); });
     std::signal(SIGINT, [](int) { _exit(0); });
     prctl(PR_SET_PDEATHSIG, SIGTERM); // do not outlive the app
-    for (;;) pause();
+
+    Display* display = XOpenDisplay(nullptr); // X11 or XWayland
+    if (!display)
+        for (;;) pause();
+
+    std::string name = argv[0];
+    name = name.substr(name.find_last_of('/') + 1);
+
+    Window window = XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, 320, 120, 0, 0,
+                                        WhitePixel(display, DefaultScreen(display)));
+    XStoreName(display, window, name.c_str());
+    XClassHint hint{name.data(), name.data()};
+    XSetClassHint(display, window, &hint);
+    const long pid = getpid();
+    XChangeProperty(display, window, XInternAtom(display, "_NET_WM_PID", False), XA_CARDINAL, 32,
+                    PropModeReplace, reinterpret_cast<const unsigned char*>(&pid), 1);
+    Atom close = XInternAtom(display, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(display, window, &close, 1);
+    XMapWindow(display, window);
+
+    XEvent event;
+    for (;;) {
+        XNextEvent(display, &event);
+        if (event.type == ClientMessage && static_cast<Atom>(event.xclient.data.l[0]) == close)
+            break;
+    }
+    XCloseDisplay(display);
+    return 0;
 }
 #endif

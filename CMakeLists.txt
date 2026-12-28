@@ -36,6 +36,10 @@ elseif(MSVC)
     set_property(TARGET runner PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 add_dependencies(DCQuestCompleter runner)
+if(UNIX AND NOT APPLE)
+    find_package(X11 REQUIRED)
+    target_link_libraries(runner PRIVATE X11::X11)
+endif()
 
 find_package(Qt6 COMPONENTS
         Core

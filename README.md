@@ -48,11 +48,11 @@ To remove: delete the project folder and `%LOCALAPPDATA%\Temp\DCQuestCompleter`.
 1. Install the tools:
    ```bash
    # Ubuntu / Debian
-   sudo apt install git cmake g++ qt6-base-dev
+   sudo apt install git cmake g++ qt6-base-dev libx11-dev
    # Fedora
-   sudo dnf install git cmake gcc-c++ qt6-qtbase-devel
+   sudo dnf install git cmake gcc-c++ qt6-qtbase-devel libX11-devel
    # Arch
-   sudo pacman -S git cmake gcc qt6-base
+   sudo pacman -S git cmake gcc qt6-base libx11
    ```
 2. In the project folder:
    ```bash
@@ -117,11 +117,11 @@ To remove: delete the project folder, `/tmp/DCQuestCompleter` and the app data f
 1. Установите инструменты:
    ```bash
    # Ubuntu / Debian
-   sudo apt install git cmake g++ qt6-base-dev
+   sudo apt install git cmake g++ qt6-base-dev libx11-dev
    # Fedora
-   sudo dnf install git cmake gcc-c++ qt6-qtbase-devel
+   sudo dnf install git cmake gcc-c++ qt6-qtbase-devel libX11-devel
    # Arch
-   sudo pacman -S git cmake gcc qt6-base
+   sudo pacman -S git cmake gcc qt6-base libx11
    ```
 2. В папке проекта:
    ```bash
