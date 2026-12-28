@@ -14,7 +14,7 @@ The app starts a small dummy process named like a game's executable, so Discord 
 
 > **Warning.** Faking game activity to complete quests may break Discord's Terms of Service. Since April 2026 Discord has been sending warnings for quest automation, and your account may be penalised. Use at your own risk.
 
-> **Linux status: experimental.** The build and starting/stopping the dummy process were tested on Ubuntu 24.04. Detection by a real Discord client and quest progress have **not** been tested.
+> **Linux status: experimental.** Works only with the **official Discord** client. **Vesktop does not work.** Quest progress on Linux has not been confirmed.
 
 ### Download
 
@@ -72,7 +72,7 @@ To remove: delete the project folder, `/tmp/DCQuestCompleter` and the app data f
 ### If Discord does not see the game (Linux)
 
 - Flatpak and Snap versions of Discord are sandboxed and may not see other processes. Try the `.deb` or `.tar.gz` build from discord.com.
-- Third-party clients (for example Vesktop with arRPC) may show the activity but not count quest progress.
+- **Vesktop does not work.** Use the official Discord client.
 - Check that the process is running: `pgrep -af DCQuestCompleter`.
 
 ---
@@ -83,7 +83,7 @@ To remove: delete the project folder, `/tmp/DCQuestCompleter` and the app data f
 
 > **Внимание.** Имитация игры ради квестов может нарушать Условия использования Discord. С апреля 2026 Discord рассылает предупреждения за автоматизацию квестов, аккаунт могут наказать. Используйте на свой риск.
 
-> **Linux: экспериментально.** Сборка и запуск/остановка пустышки проверены на Ubuntu 24.04. Определение игры настоящим клиентом Discord и прогресс квестов **не проверялись**.
+> **Linux: экспериментально.** Работает только с **обычным (официальным) Discord**. **На Vesktop не работает.** Засчитывание прогресса квестов на Linux не подтверждено.
 
 ### Скачать
 
@@ -141,7 +141,7 @@ To remove: delete the project folder, `/tmp/DCQuestCompleter` and the app data f
 ### Если Discord не видит игру (Linux)
 
 - Flatpak и Snap версии Discord изолированы и могут не видеть чужие процессы. Попробуйте `.deb` или `.tar.gz` с discord.com.
-- Сторонние клиенты (например, Vesktop с arRPC) могут показывать активность, но не засчитывать прогресс квеста.
+- **На Vesktop не работает.** Используйте обычный Discord.
 - Проверьте, что процесс запущен: `pgrep -af DCQuestCompleter`.
 
 ---
