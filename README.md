@@ -14,7 +14,7 @@ The app starts a small dummy process named like a game's executable, so Discord 
 
 > **Warning.** Faking game activity to complete quests may break Discord's Terms of Service. Since April 2026 Discord has been sending warnings for quest automation, and your account may be penalised. Use at your own risk.
 
-> **Linux status: experimental.** Works only with the **official Discord** client. **Vesktop does not work.** Quest progress on Linux has not been confirmed.
+> **Linux:** tested on Arch (AppImage) with the **official Discord** client: the game is detected and quest progress counts. **Vesktop does not work.** Other distributions have not been tested with Discord.
 
 ### Download
 
@@ -83,7 +83,7 @@ To remove: delete the project folder, `/tmp/DCQuestCompleter` and the app data f
 
 > **Внимание.** Имитация игры ради квестов может нарушать Условия использования Discord. С апреля 2026 Discord рассылает предупреждения за автоматизацию квестов, аккаунт могут наказать. Используйте на свой риск.
 
-> **Linux: экспериментально.** Работает только с **обычным (официальным) Discord**. **На Vesktop не работает.** Засчитывание прогресса квестов на Linux не подтверждено.
+> **Linux:** проверено на Arch (AppImage) с **обычным (официальным) Discord**: игра определяется, прогресс квеста засчитывается. **На Vesktop не работает.** Другие дистрибутивы с Discord не проверялись.
 
 ### Скачать
 

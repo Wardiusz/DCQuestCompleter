@@ -81,5 +81,5 @@ jobs:
       - env: { GH_TOKEN: '${{ github.token }}' }
         run: |
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease --title "$GITHUB_REF_NAME (experimental Linux)" --notes "Experimental. Detection by Discord on Linux is not tested. See README."
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease --title "$GITHUB_REF_NAME (Linux)" --notes "Linux works with the official Discord client only, not Vesktop. See README."
           gh release upload "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --clobber
