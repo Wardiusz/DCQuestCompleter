@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DCQuestCompleter
+Comment=Dummy game launcher for Discord quests
+Exec=dcquestcompleter
+Icon=dcquestcompleter
+Categories=Utility;
+Terminal=false

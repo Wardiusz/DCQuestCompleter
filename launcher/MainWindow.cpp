@@ -25,12 +25,24 @@
 #include <QItemSelectionModel>
 #include <QFileDialog>
 #include <QSettings>
+#include <QDir>
+#include <QRegularExpression>
+#include <QStyleHints>
+#include <QGuiApplication>
+#include <QPalette>
 
 #include "ButtonDelegate.h"
 
 static const QUrl kDetectableUrl("https://discord.com/api/v10/applications/detectable");
 
+#ifdef Q_OS_WIN
+static const QString kRunnerName = QStringLiteral("runner.exe");
+#else
+static const QString kRunnerName = QStringLiteral("runner");
+#endif
+
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+    QDir().mkpath(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
     m_darkMode = isSystemDarkMode();
 
     setupUi();
@@ -178,8 +190,6 @@ auto MainWindow::setupUi() -> void {
 
     m_topBar->addStretch();
 
-    m_mainLayout->addLayout(m_topBar);
-
     m_tabWidget = new QTabWidget();
 
     GamesBrowserTab();
@@ -254,7 +264,7 @@ auto MainWindow::CustomAppsTab() -> void {
     m_pathLabel->setObjectName("pathLabel");
     m_pathLabel->setFixedWidth(100);
     m_customPathEdit = new QLineEdit();
-    m_customPathEdit->setPlaceholderText(R"(C:\Path\To\Game\)");
+    m_customPathEdit->setPlaceholderText(QDir::toNativeSeparators(QDir::homePath() + "/Games/MyGame"));
     m_customPathEdit->setObjectName("customPathEdit");
     m_customBrowseBtn = new QPushButton("Browse…");
     m_customBrowseBtn->setObjectName("customBrowseBtn");
@@ -429,8 +439,10 @@ auto MainWindow::onCustomAdd() -> void {
         return;
     }
 
+#ifdef Q_OS_WIN
     if (!exeName.endsWith(".exe", Qt::CaseInsensitive))
         exeName += ".exe";
+#endif
 
     for (const auto& e : m_customApps) {
         if (e.folderPath == folderPath && e.exeName == exeName) {
@@ -473,7 +485,7 @@ auto MainWindow::onCustomLaunch(const QModelIndex& index) -> void {
 
     // Locate runner.exe
     const QString runnerSrc =
-        QDir(QCoreApplication::applicationDirPath()).filePath("runner.exe");
+        QDir(QCoreApplication::applicationDirPath()).filePath(kRunnerName);
 
     if (!QFile::exists(runnerSrc)) {
         QMessageBox::critical(this, "Runner Not Found",
@@ -818,8 +830,7 @@ auto MainWindow::tempGameDirFor(const QString& gameName, const QString& gameId) 
 }
 
 auto MainWindow::copyRunnerAsGameExe(const QString& destDir, QString* outExePath, QString* error, const QString& targetName) -> bool {
-    const QString runnerName = "runner.exe";
-    const auto src  = QDir(QCoreApplication::applicationDirPath()).filePath(runnerName);
+    const auto src  = QDir(QCoreApplication::applicationDirPath()).filePath(kRunnerName);
     const QDir  dest(destDir);
 
     if (!dest.exists()) {
@@ -832,7 +843,11 @@ auto MainWindow::copyRunnerAsGameExe(const QString& destDir, QString* outExePath
     QString relativePath = targetName;
     if (relativePath.isEmpty()) relativePath = "game.exe";
     relativePath = relativePath.replace("\\", "/");
+#ifdef Q_OS_WIN
     if (!relativePath.endsWith(".exe", Qt::CaseInsensitive)) relativePath += ".exe";
+#endif
+    // ">name" means "exact file name" in Discord's list
+    if (relativePath.startsWith('>')) relativePath.remove(0, 1);
 
     if (const QFileInfo fi(relativePath); !fi.path().isEmpty() && fi.path() != ".") {
         if (!dest.mkpath(fi.path())) {
@@ -866,16 +881,22 @@ auto MainWindow::onStartFromRow(const QModelIndex& idxProxy) -> void  {
     const auto name = m_model->item(idx.row(), GameModel::Name)->text();
     const auto obj  = m_model->gameObject(idx.row());
 
-    const QString osKey = "win32";
+#ifdef Q_OS_WIN
+    const QStringList osKeys{"win32"};
+#else
+    // win32 entries cover games run through Wine/Proton
+    const QStringList osKeys{"linux", "win32"};
+#endif
 
     QStringList executables;
 
     for (const auto execArr = obj["executables"].toArray(); const auto& v : execArr) {
-        if (const auto execObj = v.toObject(); execObj["os"].toString() == osKey) {
+        if (const auto execObj = v.toObject(); osKeys.contains(execObj["os"].toString())) {
             if (const QString exeName = execObj["name"].toString(); !exeName.isEmpty())
                 executables.append(exeName);
         }
     }
+    executables.removeDuplicates();
 
     if (executables.isEmpty()) {
         QMessageBox::warning(this, "No Executables",
@@ -924,17 +945,17 @@ auto MainWindow::onStartFromRow(const QModelIndex& idxProxy) -> void  {
         selectedExe = executables.first();
     }
 
+    const QString instanceKey = QString("%1::%2").arg(id, selectedExe);
+    if (m_runningProcesses.contains(instanceKey)) {
+        m_status->setText(QString("%1 (%2) is already running").arg(name, selectedExe));
+        return;
+    }
+
     const auto dir = tempGameDirFor(name, id);
     QString exePath, err;
     if (!copyRunnerAsGameExe(dir, &exePath, &err, selectedExe)) {
         m_status->setText("Failed to start: " + err);
         QMessageBox::critical(this, "Launch Error", "Failed to start game:\n" + err);
-        return;
-    }
-
-    QString instanceKey = QString("%1::%2").arg(id, selectedExe);
-    if (m_runningProcesses.contains(instanceKey)) {
-        m_status->setText(QString("%1 (%2) is already running").arg(name, selectedExe));
         return;
     }
 
@@ -1005,7 +1026,7 @@ auto MainWindow::onStopFromRunningTab(const QModelIndex& index) -> void {
 
 auto MainWindow::stopProcess(const QString& instanceKey) -> void {
     if (!m_runningProcesses.contains(instanceKey)) return;
-    auto& info = m_runningProcesses[instanceKey];
+    const ProcessInfo info = m_runningProcesses.value(instanceKey);
 
     if (auto* proc = info.process; proc && proc->state() != QProcess::NotRunning) {
         proc->terminate();
@@ -1057,10 +1078,18 @@ auto MainWindow::configureGamesTableColumns() const -> void {
 }
 
 auto MainWindow::isSystemDarkMode() -> bool {
+#ifdef Q_OS_WIN
     const QSettings reg(
         R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize)", QSettings::NativeFormat);
 
     return reg.value("AppsUseLightTheme", 1).toInt() == 0;
+#else
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    if (const auto scheme = QGuiApplication::styleHints()->colorScheme(); scheme != Qt::ColorScheme::Unknown)
+        return scheme == Qt::ColorScheme::Dark;
+#endif
+    return QGuiApplication::palette().color(QPalette::Window).lightness() < 128;
+#endif
 }
 
 auto MainWindow::applyTheme() -> void {
