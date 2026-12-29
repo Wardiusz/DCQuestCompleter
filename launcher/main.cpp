@@ -1,4 +1,4 @@
-#include "MainWindow.h"
+#include "headers/MainWindow.h"
 #include <QApplication>
 #include <QIcon>
 #ifdef Q_OS_LINUX

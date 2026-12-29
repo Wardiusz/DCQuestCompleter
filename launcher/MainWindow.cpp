@@ -1,6 +1,6 @@
-#include "MainWindow.h"
+#include "headers/MainWindow.h"
 
-#include "RunnerProcess.h"
+#include "headers/RunnerProcess.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QDir>
@@ -12,7 +12,7 @@
 #include <QSslConfiguration>
 #endif
 
-#include "GameModel.h"
+#include "headers/GameModel.h"
 #include <QPushButton>
 #include <QBoxLayout>
 #include <QHeaderView>
@@ -35,7 +35,7 @@
 #include <QFileDialog>
 #include <QSettings>
 
-#include "ButtonDelegate.h"
+#include "headers/ButtonDelegate.h"
 
 static const QUrl kDetectableUrl("https://discord.com/api/v10/applications/detectable");
 
