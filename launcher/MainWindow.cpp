@@ -1,6 +1,16 @@
 #include "MainWindow.h"
 
-#include <iostream>
+#include "RunnerProcess.h"
+#include <QApplication>
+#include <QCheckBox>
+#include <QDir>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QStyleHints>
+#ifdef Q_OS_LINUX
+#include <QSslCertificate>
+#include <QSslConfiguration>
+#endif
 
 #include "GameModel.h"
 #include <QPushButton>
@@ -19,7 +29,6 @@
 #include <QTabWidget>
 #include <QComboBox>
 #include <QMessageBox>
-#include <QDateTime>
 #include <QDialog>
 #include <QTimeEdit>
 #include <QItemSelectionModel>
@@ -30,12 +39,22 @@
 
 static const QUrl kDetectableUrl("https://discord.com/api/v10/applications/detectable");
 
-MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
+static bool saveJson(const QString& path, const QByteArray& data) {
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return false;
+    QSaveFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
+}
+
+MainWindow::MainWindow(QWidget* parent, bool refreshOnStartup) : QMainWindow(parent) {
     m_darkMode = isSystemDarkMode();
 
     setupUi();
     loadFromCacheIfAvailable();
-    fetchDetectable();
+
+    if (refreshOnStartup)
+        fetchDetectable();
+
     loadCustomApps();
 
     m_updateTimer = new QTimer(this);
@@ -49,12 +68,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 }
 
 MainWindow::~MainWindow() {
-    for (const auto& info : m_runningProcesses) {
-        if (info.process && info.process->state() != QProcess::NotRunning) {
-            info.process->kill();
-            info.process->waitForFinished(3000);
-        }
-    }
+    m_updateTimer->stop();
+    // waitForFinished can emit finished synchronously. Iterate over a snapshot of keys.
+    const auto keys = m_runningProcesses.keys();
+    for (const auto& key : keys)
+        stopProcess(key);
 }
 
 auto MainWindow::GamesBrowserTab() -> void {
@@ -78,6 +96,18 @@ auto MainWindow::GamesBrowserTab() -> void {
 
     m_searchRow->addWidget(m_searchLabel);
     m_searchRow->addWidget(m_search, 1);
+
+#ifdef Q_OS_LINUX
+    m_includeWindows = new QCheckBox("Include Windows names");
+    m_includeWindows->setObjectName("includeWindows");
+    m_includeWindows->setChecked(true);
+    m_includeWindows->setToolTip(
+        "Use Windows filenames only for games with no Linux entry. "
+        "The runner is always a native Linux program. Detection may vary.");
+    m_searchRow->addWidget(m_includeWindows);
+    connect(m_includeWindows, &QCheckBox::toggled, this, &MainWindow::rebuildGameList);
+#endif
+
     m_searchRow->addWidget(m_refreshBtn);
     m_gamesLayout->addLayout(m_searchRow);
 
@@ -98,7 +128,7 @@ auto MainWindow::GamesBrowserTab() -> void {
     m_gamesLayout->addWidget(m_table, 1);
 
     delegate = new ButtonDelegate(m_table);
-    m_table->setItemDelegateForColumn(2, delegate);
+    m_table->setItemDelegateForColumn(GameModel::StartButton, delegate);
     connect(delegate, &ButtonDelegate::startClicked, this, &MainWindow::onStartFromRow);
 
     QTimer::singleShot(0, this, [this] { configureGamesTableColumns(); });
@@ -178,8 +208,6 @@ auto MainWindow::setupUi() -> void {
 
     m_topBar->addStretch();
 
-    m_mainLayout->addLayout(m_topBar);
-
     m_tabWidget = new QTabWidget();
 
     GamesBrowserTab();
@@ -189,7 +217,8 @@ auto MainWindow::setupUi() -> void {
     m_mainLayout->addWidget(m_tabWidget, 1);
 
     m_status = new QLabel("Ready.");
-    m_status->setObjectName("statusBar");
+    m_status->setTextFormat(Qt::PlainText);
+    m_status->setWordWrap(true);
     m_mainLayout->addWidget(m_status);
 
     connect(m_refreshBtn, &QPushButton::clicked, this, &MainWindow::fetchDetectable);
@@ -240,7 +269,6 @@ auto MainWindow::CustomAppsTab() -> void {
     m_nameRow = new QHBoxLayout();
     m_nameLabel = new QLabel("App Name:");
     m_nameLabel->setObjectName("nameLabel");
-    m_nameLabel->setFixedWidth(100);
     m_customNameEdit = new QLineEdit();
     m_customNameEdit->setPlaceholderText("e.g. My Game");
     m_customNameEdit->setObjectName("customNameEdit");
@@ -252,9 +280,8 @@ auto MainWindow::CustomAppsTab() -> void {
     m_pathRow = new QHBoxLayout();
     m_pathLabel = new QLabel("Folder Path:");
     m_pathLabel->setObjectName("pathLabel");
-    m_pathLabel->setFixedWidth(100);
     m_customPathEdit = new QLineEdit();
-    m_customPathEdit->setPlaceholderText(R"(C:\Path\To\Game\)");
+    m_customPathEdit->setPlaceholderText(QDir::toNativeSeparators(QDir::home().filePath("Games/My Game")));
     m_customPathEdit->setObjectName("customPathEdit");
     m_customBrowseBtn = new QPushButton("Browse…");
     m_customBrowseBtn->setObjectName("customBrowseBtn");
@@ -269,9 +296,18 @@ auto MainWindow::CustomAppsTab() -> void {
     m_exeRow = new QHBoxLayout();
     m_exeLabel = new QLabel("Executable Name:");
     m_exeLabel->setObjectName("exeLabel");
-    m_exeLabel->setFixedWidth(100);
+    const int labelWidth = qMax(110, m_exeLabel->sizeHint().width() + 8);
+    m_nameLabel->setFixedWidth(labelWidth);
+    m_pathLabel->setFixedWidth(labelWidth);
+    m_exeLabel->setFixedWidth(labelWidth);
     m_customExeEdit = new QLineEdit();
+
+#ifdef Q_OS_WIN
     m_customExeEdit->setPlaceholderText("game.exe");
+#else
+    m_customExeEdit->setPlaceholderText("my-game");
+#endif
+
     m_customExeEdit->setObjectName("customExeEdit");
     m_exeRow->addWidget(m_exeLabel);
     m_exeRow->addWidget(m_customExeEdit, 1);
@@ -293,7 +329,7 @@ auto MainWindow::CustomAppsTab() -> void {
     m_customAppsTable = new QTableView();
     m_customAppsTable->setObjectName("customAppsTable");
     m_customAppsModel = new QStandardItemModel(0, 5, this);
-    m_customAppsModel->setHorizontalHeaderLabels({"Name", "Folder", "Exe Name", "Launch", "Remove"});
+    m_customAppsModel->setHorizontalHeaderLabels({"Name", "Folder", "Executable", "Launch", "Remove"});
     m_customAppsTable->setModel(m_customAppsModel);
     m_customAppsTable->horizontalHeader()->setStretchLastSection(false);
     m_customAppsTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
@@ -324,10 +360,12 @@ auto MainWindow::CustomAppsTab() -> void {
 }
 
 auto MainWindow::customAppsSettingsPath() -> QString {
-    if (auto base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation); base.isEmpty())
+    auto base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+
+    if (base.isEmpty())
         base = QDir::homePath() + "/.dcquestcompleter_cache";
 
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath("custom_apps.json");
+    return QDir(base).filePath("custom_apps.json");
 }
 
 auto MainWindow::loadCustomApps() -> void {
@@ -344,17 +382,15 @@ auto MainWindow::loadCustomApps() -> void {
         CustomAppEntry e;
         e.name = obj["name"].toString();
         e.folderPath = obj["folderPath"].toString();
-        e.exeName = obj["exeName"].toString();
-        if (!e.name.isEmpty() && !e.folderPath.isEmpty() && !e.exeName.isEmpty())
+        e.exeName = RunnerProcess::executableName(obj["exeName"].toString(), true);
+        if (!e.name.isEmpty() && QDir::isAbsolutePath(e.folderPath) && !e.exeName.isEmpty())
             m_customApps.append(e);
     }
 
     refreshCustomAppsTable();
 }
 
-auto MainWindow::saveCustomApps() const -> void {
-    auto base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-
+auto MainWindow::saveCustomApps() const -> bool {
     QJsonArray arr;
     for (const auto&[name, folderPath, exeName] : m_customApps) {
         QJsonObject obj;
@@ -364,8 +400,7 @@ auto MainWindow::saveCustomApps() const -> void {
         arr.append(obj);
     }
 
-    if (QFile f(customAppsSettingsPath()); f.open(QIODevice::WriteOnly))
-        f.write(QJsonDocument(arr).toJson());
+    return saveJson(customAppsSettingsPath(), QJsonDocument(arr).toJson());
 }
 
 auto MainWindow::refreshCustomAppsTable() -> void {
@@ -409,28 +444,29 @@ auto MainWindow::onCustomBrowse() -> void {
 
 auto MainWindow::onCustomAdd() -> void {
     const QString name = m_customNameEdit->text().trimmed();
-    const QString folderPath = m_customPathEdit->text().trimmed();
-    QString exeName = m_customExeEdit->text().trimmed();
+    QString folderPath = QDir::fromNativeSeparators(m_customPathEdit->text().trimmed());
+#ifdef Q_OS_LINUX
+    if (folderPath.startsWith("~/") || folderPath == "~")
+        folderPath.replace(0, 1, QDir::homePath());
+#endif
+    const auto exeName = RunnerProcess::executableName(m_customExeEdit->text(), true);
 
     if (name.isEmpty()) {
         QMessageBox::warning(this, "Missing Name", "Please enter an app name.");
         m_customNameEdit->setFocus();
         return;
     }
-    if (folderPath.isEmpty()) {
-        QMessageBox::warning(this, "Missing Folder", "Please enter or browse to the target folder.");
+    if (!QDir::isAbsolutePath(folderPath)) {
+        QMessageBox::warning(this, "Invalid Folder", "Choose a folder or enter its full path.");
         m_customPathEdit->setFocus();
         return;
     }
+    folderPath = QDir::cleanPath(folderPath);
     if (exeName.isEmpty()) {
-        QMessageBox::warning(this, "Missing Exe Name",
-            "Please enter the desired executable filename (e.g. game.exe).\n");
+        QMessageBox::warning(this, "Invalid Filename", "Enter a filename of desired executable without path.");
         m_customExeEdit->setFocus();
         return;
     }
-
-    if (!exeName.endsWith(".exe", Qt::CaseInsensitive))
-        exeName += ".exe";
 
     for (const auto& e : m_customApps) {
         if (e.folderPath == folderPath && e.exeName == exeName) {
@@ -446,116 +482,37 @@ auto MainWindow::onCustomAdd() -> void {
     entry.exeName = exeName;
     m_customApps.append(entry);
 
-    saveCustomApps();
+    if (!saveCustomApps()) {
+        m_customApps.removeLast();
+        QMessageBox::warning(this, "Save Failed", "Could not save " + customAppsSettingsPath());
+        return;
+    }
+
     refreshCustomAppsTable();
 
     m_customNameEdit->clear();
     m_customPathEdit->clear();
     m_customExeEdit->clear();
-    m_status->setText(
-        QString("Custom app '%1' added. Click Launch to copy runner.exe and start it.").arg(name)
-    );
+    m_status->setText(QString("Custom app '%1' added. Click Launch to start it.").arg(name));
 }
 
 auto MainWindow::onCustomLaunch(const QModelIndex& index) -> void {
-    if (!index.isValid()) return;
-    const int i = index.row();
-    if (i < 0 || i >= m_customApps.size()) return;
+    if (!index.isValid() || index.row() >= m_customApps.size()) return;
 
-    const auto&[name, folderPath, exeName] = m_customApps[i];
-    const QString fullPath  = QDir(folderPath).filePath(exeName);
-    const QString instanceKey = QString("custom::%1").arg(fullPath);
-
-    if (m_runningProcesses.contains(instanceKey)) {
-        m_status->setText(QString("'%1' is already running.").arg(name));
-        return;
-    }
-
-    // Locate runner.exe
-    const QString runnerSrc =
-        QDir(QCoreApplication::applicationDirPath()).filePath("runner.exe");
-
-    if (!QFile::exists(runnerSrc)) {
-        QMessageBox::critical(this, "Runner Not Found",
-            QString("Cannot find runner.exe at:\n\n  %1\n\n"
-                    "Make sure runner.exe is in the same folder as this application.").arg(runnerSrc));
-        return;
-    }
-
-    // Create folder if it doesn't exist
-    if (const QDir targetDir(folderPath); !targetDir.exists()) {
-        const auto btn = QMessageBox::question(
-            this, "Create Folder?",
-            QString("The target folder does not exist:\n\n  %1\n\n"
-                    "Create it and copy runner.exe as \"%2\" to launch?")
-                .arg(folderPath, exeName),
-            QMessageBox::Yes | QMessageBox::No
-        );
-        if (btn != QMessageBox::Yes) return;
+    const auto [name, folderPath, exeName] = m_customApps.at(index.row());
+    if (!QDir(folderPath).exists()) {
+        if (QMessageBox::question(this, "Create Folder?",
+                QString("Create the folder %1?").arg(folderPath),
+                QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
+            return;
 
         if (!QDir().mkpath(folderPath)) {
-            QMessageBox::critical(this, "Error",
-                QString("Failed to create folder path:\n\n  %1").arg(folderPath));
+            QMessageBox::critical(this, "Error", "Could not create " + folderPath);
             return;
         }
     }
 
-    // Copy runner.exe to folder/exeName
-    if (QFile::exists(fullPath))
-        QFile::remove(fullPath);
-
-    if (!QFile::copy(runnerSrc, fullPath)) {
-        QMessageBox::critical(this, "Copy Failed",
-            QString("Could not copy runner.exe to:\n\n  %1\n\n"
-                    "Check that you have write permission to that folder.").arg(fullPath));
-        return;
-    }
-
-    QFile rf(fullPath);
-    rf.setPermissions(rf.permissions()
-        | QFileDevice::ExeOwner | QFileDevice::ExeGroup | QFileDevice::ExeOther);
-
-    m_proc = new QProcess(this);
-    m_proc->setProgram(fullPath);
-    m_proc->setWorkingDirectory(folderPath);
-
-    ProcessInfo info;
-    info.process = m_proc;
-    info.gameName = name;
-    info.gameId = instanceKey;
-    info.exeName  = exeName;
-    info.workingDir = folderPath;
-    info.startTime = QDateTime::currentDateTime();
-    info.countdownSeconds = -1;
-
-    m_runningProcesses[instanceKey] = info;
-
-    connect(m_proc, &QProcess::started, this, [this, name = name, exeName = exeName]() {
-        m_status->setText(QString("Started '%1' (%2)").arg(name, exeName));
-        updateRunningAppsView();
-    });
-
-    connect(m_proc, &QProcess::finished, this,
-        [this, instanceKey, name = name](int, QProcess::ExitStatus) {
-            m_status->setText(QString("'%1' stopped.").arg(name));
-            if (m_runningProcesses.contains(instanceKey)) {
-                m_runningProcesses[instanceKey].process->deleteLater();
-                m_runningProcesses.remove(instanceKey);
-            }
-            updateRunningAppsView();
-        });
-
-    connect(m_proc, &QProcess::errorOccurred, this,
-        [this, instanceKey, name = name](QProcess::ProcessError err) {
-            m_status->setText(
-                QString("Error launching '%1': %2").arg(name).arg(static_cast<int>(err)));
-            if (m_runningProcesses.contains(instanceKey))
-                m_runningProcesses.remove(instanceKey);
-            updateRunningAppsView();
-        });
-
-    m_proc->start();
-    m_tabWidget->setCurrentIndex(1);
+    launch("custom::" + QDir(folderPath).filePath(exeName), name, exeName, folderPath);
 }
 
 auto MainWindow::onCustomRemove(const QModelIndex& index) -> void {
@@ -567,13 +524,20 @@ auto MainWindow::onCustomRemove(const QModelIndex& index) -> void {
     const auto btn = QMessageBox::question(
         this, "Remove Custom App",
         QString("Remove <b>%1</b> from your custom apps list?<br>"
-                "(This does not delete the file.)").arg(name),
+                "(This does not delete the file.)").arg(name.toHtmlEscaped()),
         QMessageBox::Yes | QMessageBox::No
     );
+
     if (btn != QMessageBox::Yes) return;
 
-    m_customApps.removeAt(i);
-    saveCustomApps();
+    const auto entry = m_customApps.takeAt(i);
+
+    if (!saveCustomApps()) {
+        m_customApps.insert(i, entry);
+        QMessageBox::warning(this, "Save Failed", "Could not save " + customAppsSettingsPath());
+        return;
+    }
+
     refreshCustomAppsTable();
     m_status->setText(QString("Removed custom app '%1'.").arg(name));
 }
@@ -605,7 +569,11 @@ auto MainWindow::tickCountdowns() -> void {
 }
 
 auto MainWindow::onSetTimer() -> void {
-    const QModelIndexList selected = m_runningAppsTable->selectionModel()->selectedRows();
+    QStringList selected;
+
+    for (const auto& row : m_runningAppsTable->selectionModel()->selectedRows())
+        selected.append(row.data(Qt::UserRole).toString());
+
     if (selected.isEmpty()) {
         QMessageBox::information(this, "No Selection",
             "Please select one or more running applications in the table first,\n"
@@ -665,12 +633,9 @@ auto MainWindow::onSetTimer() -> void {
     const qint64 totalSeconds = t.hour() * 3600 + t.minute() * 60 + t.second();
     if (totalSeconds <= 0) return;
 
-    for (const QModelIndex& idx : selected) {
-        const auto* nameItem = m_runningAppsModel->item(idx.row(), 0);
-
-        if (!nameItem) continue;
-        if (const QString instanceKey = nameItem->data(Qt::UserRole).toString(); m_runningProcesses.contains(instanceKey))
-            m_runningProcesses[instanceKey].countdownSeconds = totalSeconds;
+    for (const auto& key : selected) {
+        if (m_runningProcesses.contains(key))
+            m_runningProcesses[key].countdownSeconds = totalSeconds;
     }
 
     const QString timeStr = t.toString("HH:mm:ss");
@@ -756,25 +721,48 @@ auto MainWindow::updateRunningAppsView() -> void {
 }
 
 auto MainWindow::cachePath() -> QString {
+#ifdef Q_OS_LINUX
+    auto base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+#else
     auto base = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+#endif
     if (base.isEmpty()) base = QDir::homePath() + "/.dcquestcompleter_cache";
     return QDir(base).filePath("detectable.json");
 }
 
-auto MainWindow::loadFromCacheIfAvailable() const -> void{
+auto MainWindow::rebuildGameList() -> void {
+    m_model->loadFromJsonArray(m_games, m_includeWindows && m_includeWindows->isChecked());
+    configureGamesTableColumns();
+    m_status->setText(QString("Available games: %1").arg(m_model->rowCount()));
+}
+
+auto MainWindow::loadFromCacheIfAvailable() -> void {
     QFile f(cachePath());
-    if (!f.exists() || !f.open(QIODevice::ReadOnly)) return;
+    if (!f.open(QIODevice::ReadOnly)) return;
     const auto doc = QJsonDocument::fromJson(f.readAll());
     if (!doc.isArray()) return;
-    m_model->loadFromJsonArray(doc.array());
+    m_games = doc.array();
+    rebuildGameList();
     m_status->setText(QString("Loaded %1 games from cache.").arg(m_model->rowCount()));
-    configureGamesTableColumns();
 }
 
 auto MainWindow::fetchDetectable() -> void {
-    if (m_reply) { m_reply->abort(); m_reply->deleteLater(); m_reply = nullptr; }
+    if (m_reply) return;
     QNetworkRequest req(kDetectableUrl);
     req.setHeader(QNetworkRequest::UserAgentHeader, "DCQuestCompleter");
+    req.setTransferTimeout(30000);
+#ifdef Q_OS_LINUX
+    // Qt's default CA store may not include a distribution or proxy bundle supplied via OpenSSL.
+    const auto caFile = qEnvironmentVariable("SSL_CERT_FILE");
+    if (!caFile.isEmpty() && QFileInfo(caFile).isFile()) {
+        QFile bundle(caFile);
+        if (bundle.open(QIODevice::ReadOnly)) {
+            auto tls = req.sslConfiguration();
+            tls.addCaCertificates(QSslCertificate::fromDevice(&bundle));
+            req.setSslConfiguration(tls);
+        }
+    }
+#endif
     m_reply = m_nam.get(req);
     connect(m_reply, &QNetworkReply::finished, this, &MainWindow::onDownloadFinished);
     m_status->setText("Fetching detectable apps from Discord…");
@@ -782,100 +770,41 @@ auto MainWindow::fetchDetectable() -> void {
 }
 
 auto MainWindow::onDownloadFinished() -> void {
-    auto* r = m_reply;
+    auto* reply = m_reply;
     m_reply = nullptr;
     m_refreshBtn->setEnabled(true);
-    if (!r) return;
 
-    QByteArray payload;
-    if (r->error() == QNetworkReply::NoError) {
-        payload = r->readAll();
-        if (QFile f(cachePath()); f.open(QIODevice::WriteOnly)) f.write(payload);
-    } else {
-        m_status->setText(QString("Network error: %1 — falling back to cache.").arg(r->errorString()));
-        QFile f(cachePath());
-        if (!f.exists() || !f.open(QIODevice::ReadOnly)) { r->deleteLater(); return; }
-        payload = f.readAll();
+    if (!reply) return;
+
+    reply->deleteLater();
+
+    if (reply->error() != QNetworkReply::NoError) {
+        m_status->setText(QString("Network error: %1 — falling back to cache.").arg(reply->errorString()).arg(m_model->rowCount()));
+        return;
     }
-    r->deleteLater();
 
+    const auto payload = reply->readAll();
     const auto doc = QJsonDocument::fromJson(payload);
-    if (!doc.isArray()) { m_status->setText("Unexpected JSON format."); return; }
-    m_model->loadFromJsonArray(doc.array());
-    m_status->setText(QString("Loaded %1 games successfully.").arg(m_model->rowCount()));
-    configureGamesTableColumns();
+
+    if (!doc.isArray() || doc.array().isEmpty()) {
+        m_status->setText("Unexpected response. The previous game list was kept.");
+        return;
+    }
+
+    m_games = doc.array();
+    rebuildGameList();
+    if (!saveJson(cachePath(), payload))
+        m_status->setText("Game list loaded, but the cache could not be saved.");
 }
 
-auto MainWindow::tempGameDirFor(const QString& gameName, const QString& gameId) -> QString {
-    auto base = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
-    if (base.isEmpty()) base = QDir::tempPath();
-    QString safeName = gameName;
-    safeName = safeName.replace(QRegularExpression("[/\\\\:*?\"<>|]"), "_");
-    safeName = safeName.replace(QRegularExpression("\\s+"), "_");
-    safeName = safeName.trimmed();
-    if (safeName.length() > 50) safeName = safeName.left(50);
-    return QDir(base).filePath(QString("DCQuestCompleter/%1_%2").arg(safeName, gameId));
-}
+auto MainWindow::onStartFromRow(const QModelIndex& idxProxy) -> void {
+    const auto idx = m_proxy->mapToSource(idxProxy);
 
-auto MainWindow::copyRunnerAsGameExe(const QString& destDir, QString* outExePath, QString* error, const QString& targetName) -> bool {
-    const QString runnerName = "runner.exe";
-    const auto src  = QDir(QCoreApplication::applicationDirPath()).filePath(runnerName);
-    const QDir  dest(destDir);
+    if (!idx.isValid()) return;
 
-    if (!dest.exists()) {
-        if (!QDir().mkpath(destDir)) {
-            if (error) *error = QString("Failed to create base directory: %1").arg(destDir);
-            return false;
-        }
-    }
-
-    QString relativePath = targetName;
-    if (relativePath.isEmpty()) relativePath = "game.exe";
-    relativePath = relativePath.replace("\\", "/");
-    if (!relativePath.endsWith(".exe", Qt::CaseInsensitive)) relativePath += ".exe";
-
-    if (const QFileInfo fi(relativePath); !fi.path().isEmpty() && fi.path() != ".") {
-        if (!dest.mkpath(fi.path())) {
-            if (error) *error = QString("Failed to create directory: %1").arg(dest.filePath(fi.path()));
-            return false;
-        }
-    }
-
-    const auto dst = dest.filePath(relativePath);
-    if (!QFile::exists(src)) {
-        if (error) *error = QString("Runner binary not found: %1").arg(src);
-        return false;
-    }
-
-    if (QFile::exists(dst)) QFile::remove(dst);
-
-    if (!QFile::copy(src, dst)) {
-        if (error) *error = QString("Failed to copy runner to: %1").arg(dst);
-        return false;
-    }
-
-    QFile f(dst);
-    f.setPermissions(f.permissions() | QFileDevice::ExeOwner | QFileDevice::ExeGroup | QFileDevice::ExeOther);
-    if (outExePath) *outExePath = dst;
-    return true;
-}
-
-auto MainWindow::onStartFromRow(const QModelIndex& idxProxy) -> void  {
-    const auto idx  = m_proxy->mapToSource(idxProxy);
-    const auto id   = m_model->item(idx.row(), GameModel::Id)->text();
-    const auto name = m_model->item(idx.row(), GameModel::Name)->text();
-    const auto obj  = m_model->gameObject(idx.row());
-
-    const QString osKey = "win32";
-
-    QStringList executables;
-
-    for (const auto execArr = obj["executables"].toArray(); const auto& v : execArr) {
-        if (const auto execObj = v.toObject(); execObj["os"].toString() == osKey) {
-            if (const QString exeName = execObj["name"].toString(); !exeName.isEmpty())
-                executables.append(exeName);
-        }
-    }
+    const auto id = idx.siblingAtColumn(GameModel::Id).data().toString();
+    const auto name = idx.siblingAtColumn(GameModel::Name).data().toString();
+    const auto executables = m_model->executables(idx.row());
 
     if (executables.isEmpty()) {
         QMessageBox::warning(this, "No Executables",
@@ -890,7 +819,7 @@ auto MainWindow::onStartFromRow(const QModelIndex& idxProxy) -> void  {
         m_layout = new QVBoxLayout(&dialog);
 
         m_label = new QLabel(QString(
-            "Multiple executables found for <b>%1</b>.<br>Please select which one to launch:").arg(name));
+            "Multiple executables found for <b>%1</b>.<br>Please select which one to launch:").arg(name.toHtmlEscaped()));
         m_label->setWordWrap(true);
         m_layout->addWidget(m_label);
 
@@ -924,106 +853,94 @@ auto MainWindow::onStartFromRow(const QModelIndex& idxProxy) -> void  {
         selectedExe = executables.first();
     }
 
-    const auto dir = tempGameDirFor(name, id);
-    QString exePath, err;
-    if (!copyRunnerAsGameExe(dir, &exePath, &err, selectedExe)) {
-        m_status->setText("Failed to start: " + err);
-        QMessageBox::critical(this, "Launch Error", "Failed to start game:\n" + err);
-        return;
-    }
-
-    QString instanceKey = QString("%1::%2").arg(id, selectedExe);
-    if (m_runningProcesses.contains(instanceKey)) {
-        m_status->setText(QString("%1 (%2) is already running").arg(name, selectedExe));
-        return;
-    }
-
-    m_proc = new QProcess(this);
-    m_proc->setProgram(exePath);
-    m_proc->setWorkingDirectory(dir);
-
-    ProcessInfo info;
-    info.process = m_proc;
-    info.gameName = name;
-    info.gameId = id;
-    info.exeName = selectedExe;
-    info.workingDir = dir;
-    info.startTime = QDateTime::currentDateTime();
-    info.countdownSeconds = -1;
-
-    m_runningProcesses[instanceKey] = info;
-
-    connect(m_proc, &QProcess::started, this, [this, name = name, selectedExe = selectedExe]() {
-        m_status->setText(QString("Started %1 (%2)").arg(name, selectedExe));
-        updateRunningAppsView();
-    });
-
-    connect(m_proc, &QProcess::finished, this,
-        [this, instanceKey, name = name, dir = dir](int, QProcess::ExitStatus) {
-            m_status->setText(QString("%1 stopped.").arg(name));
-            if (m_runningProcesses.contains(instanceKey)) {
-                m_runningProcesses[instanceKey].process->deleteLater();
-                m_runningProcesses.remove(instanceKey);
-            }
-            QDir(dir).removeRecursively();
-            updateRunningAppsView();
-        });
-
-    connect(m_proc, &QProcess::errorOccurred, this,
-        [this, instanceKey, name = name](const QProcess::ProcessError e) {
-            m_status->setText(
-                QString("Error running %1: %2").arg(name).arg(static_cast<int>(e)));
-            if (m_runningProcesses.contains(instanceKey))
-                m_runningProcesses.remove(instanceKey);
-            updateRunningAppsView();
-        });
-
-    m_proc->start();
+    launch(id + "::" + selectedExe, name, selectedExe);
 }
 
-auto MainWindow::onStopFromRow(const QModelIndex& idxProxy) -> void {
-    const auto idx = m_proxy->mapToSource(idxProxy);
-    const auto id  = m_model->item(idx.row(), GameModel::Id)->text();
-
-    QStringList keysToStop;
-    for (auto it = m_runningProcesses.begin(); it != m_runningProcesses.end(); ++it)
-        if (it.value().gameId == id) keysToStop.append(it.key());
-
-    if (keysToStop.isEmpty()) {
-        m_status->setText("No running processes found for this game.");
+auto MainWindow::launch(const QString& key, const QString& name, const QString& filename,const QString& customFolder) -> void {
+    if (m_runningProcesses.contains(key)) {
+        m_status->setText(QString("%1 (%2) is already running.").arg(name, filename));
         return;
     }
-    for (const QString& key : keysToStop) stopProcess(key);
+
+    auto* proc = new RunnerProcess(this);
+
+    if (QString error; !proc->prepare(filename, customFolder, error)) {
+        delete proc;
+        m_status->setText("Launch failed. " + error);
+        QMessageBox::critical(this, "Launch Error", error);
+
+        return;
+    }
+
+    m_runningProcesses.insert(key, ProcessInfo{proc, name, filename});
+    const bool fromCustomApps = !customFolder.isEmpty();
+    connect(proc, &QProcess::started, this, [this, name, filename, fromCustomApps]() {
+        m_status->setText(QString("Started %1 (%2)").arg(name, filename));
+        updateRunningAppsView();
+
+        if (fromCustomApps && m_tabWidget->currentWidget() == m_customTab)
+            m_tabWidget->setCurrentWidget(m_runningTab);
+    });
+    connect(proc, &QProcess::finished, this, [this, key, name](int, QProcess::ExitStatus) {
+        finishProcess(key, QString("%1 stopped.").arg(name));
+    });
+    connect(proc, &QProcess::errorOccurred, this, [this, proc, key, name](QProcess::ProcessError e) {
+        // Crashed also emits finished, including when a process is killed on Linux.
+        if (e == QProcess::FailedToStart) {
+            QString reason = proc->errorString();
+#ifdef Q_OS_LINUX
+            reason += " Check execute permissions and whether the filesystem is mounted noexec.";
+#endif
+            finishProcess(key, QString("Cannot start %1: %2").arg(name, reason));
+        }
+    });
+    proc->start();
+}
+
+auto MainWindow::finishProcess(const QString& key, const QString& message) -> void {
+    const auto info = m_runningProcesses.take(key);
+
+    if (!info.process) return;
+
+    info.process->releaseFiles();
+    info.process->deleteLater();
+
+    m_status->setText(message);
+
+    updateRunningAppsView();
 }
 
 auto MainWindow::onStopFromRunningTab(const QModelIndex& index) -> void {
     if (!index.isValid() || index.row() >= m_runningAppsModel->rowCount()) return;
+
     const auto* item = m_runningAppsModel->item(index.row(), 0);
+
     if (!item) return;
+
     stopProcess(item->data(Qt::UserRole).toString());
 }
 
 auto MainWindow::stopProcess(const QString& instanceKey) -> void {
-    if (!m_runningProcesses.contains(instanceKey)) return;
-    auto& info = m_runningProcesses[instanceKey];
+    // finished removes the entry, so never hold a reference into the hash across a wait.
+    auto* proc = m_runningProcesses.value(instanceKey).process;
 
-    if (auto* proc = info.process; proc && proc->state() != QProcess::NotRunning) {
-        proc->terminate();
-        if (!proc->waitForFinished(2000)) { proc->kill(); proc->waitForFinished(2000); }
+    if (!proc) return;
+
+    if (proc->state() == QProcess::Starting)
+        proc->waitForStarted(2000);
+
+    if (proc->state() == QProcess::NotRunning)
+        return;
+
+#ifdef Q_OS_LINUX
+    proc->closeWriteChannel();
+#else
+    proc->terminate();
+#endif
+    if (!proc->waitForFinished(2000) && proc->state() != QProcess::NotRunning) {
+        proc->kill();
+        proc->waitForFinished(2000);
     }
-
-    if (instanceKey.startsWith("custom::")) {
-        // Only delete the runner exe
-        const QString exePath = QDir(info.workingDir).filePath(info.exeName);
-        QFile::remove(exePath);
-    } else {
-        QDir(info.workingDir).removeRecursively();
-    }
-
-    const QString statusMsg = QString("Stopped %1 (%2)").arg(info.gameName, info.exeName);
-    m_runningProcesses.remove(instanceKey);
-    m_status->setText(statusMsg);
-    updateRunningAppsView();
 }
 
 auto MainWindow::onStopAll() -> void {
@@ -1046,21 +963,33 @@ auto MainWindow::onStopAll() -> void {
 
 auto MainWindow::configureGamesTableColumns() const -> void {
     if (!m_model || !m_table) return;
-    const int colCount = m_model->columnCount();
-    if (colCount == 0) return;
 
-    m_table->horizontalHeader()->setStretchLastSection(false);
-    if (colCount > 0) m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
-    if (colCount > 1) m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    if (colCount > 2) m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-    if (colCount > 3) m_table->setColumnHidden(3, true);
+    auto* header = m_table->horizontalHeader();
+    header->setStretchLastSection(false);
+    header->setSectionResizeMode(GameModel::Name, QHeaderView::Stretch);
+    header->setSectionResizeMode(GameModel::Id, QHeaderView::ResizeToContents);
+    header->setSectionResizeMode(GameModel::Source, QHeaderView::ResizeToContents);
+    header->setSectionResizeMode(GameModel::StartButton, QHeaderView::ResizeToContents);
+#ifdef Q_OS_WIN
+    m_table->hideColumn(GameModel::Source);
+#endif
 }
 
 auto MainWindow::isSystemDarkMode() -> bool {
+#ifdef Q_OS_WIN
     const QSettings reg(
         R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize)", QSettings::NativeFormat);
 
     return reg.value("AppsUseLightTheme", 1).toInt() == 0;
+#else
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    const auto scheme = QGuiApplication::styleHints()->colorScheme();
+
+    if (scheme != Qt::ColorScheme::Unknown)
+        return scheme == Qt::ColorScheme::Dark;
+#endif
+    return QApplication::palette().color(QPalette::Window).lightness() < 128;
+#endif
 }
 
 auto MainWindow::applyTheme() -> void {

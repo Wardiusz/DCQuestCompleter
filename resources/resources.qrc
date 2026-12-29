@@ -1,8 +1,9 @@
 <!DOCTYPE RCC>
 <RCC version="1.0">
     <qresource prefix="/">
-        <file>../style/style.qss</file>
-        <file>../style/style_dark.qss</file>
-        <file>../style/style_light.qss</file>
+        <file alias="icon.png">../public/icon.png</file>
+        <file alias="style/style.qss">../style/style.qss</file>
+        <file alias="style/style_dark.qss">../style/style_dark.qss</file>
+        <file alias="style/style_light.qss">../style/style_light.qss</file>
     </qresource>
 </RCC>

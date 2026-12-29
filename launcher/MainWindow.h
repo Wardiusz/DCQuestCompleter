@@ -3,13 +3,15 @@
 
 #include <QMainWindow>
 #include <QNetworkReply>
-#include <QProcess>
+#include <QJsonArray>
+#include <QNetworkAccessManager>
 #include <QHash>
-#include <QDateTime>
 #include <QStandardItemModel>
 #include <QSortFilterProxyModel>
 #include <QTimeEdit>
 
+class RunnerProcess;
+class QCheckBox;
 class QComboBox;
 class ButtonDelegate;
 class QVBoxLayout;
@@ -22,12 +24,9 @@ class QTabWidget;
 class GameModel;
 
 struct ProcessInfo {
-    QProcess* process = nullptr;
+    RunnerProcess* process = nullptr;
     QString gameName;
-    QString gameId;
     QString exeName;
-    QString workingDir;
-    QDateTime startTime;
     qint64 countdownSeconds = -1;
 };
 
@@ -43,7 +42,7 @@ class MainWindow final : public QMainWindow {
 public:
     auto static isSystemDarkMode() -> bool;
 
-    explicit MainWindow(QWidget* parent = nullptr);
+    explicit MainWindow(QWidget* parent = nullptr, bool refreshOnStartup = true);
     ~MainWindow() override;
 
     auto GamesBrowserTab() -> void;
@@ -54,12 +53,12 @@ private:
     auto setupUi() -> void;
 
     static QString cachePath();
-    auto loadFromCacheIfAvailable() const -> void;
+    auto loadFromCacheIfAvailable() -> void;
+    void rebuildGameList();
     auto fetchDetectable() -> void;
 
-    auto static tempGameDirFor(const QString& gameName, const QString& gameId) -> QString;
-    auto static copyRunnerAsGameExe(const QString& destDir, QString* outExePath, QString* error, const QString& targetName = QString()) -> bool;
-
+    void launch(const QString& key, const QString& name, const QString& filename, const QString& customFolder = {});
+    void finishProcess(const QString& key, const QString& message);
     auto stopProcess(const QString& instanceKey) -> void;
     auto updateRunningAppsView() -> void;
     auto tickCountdowns() -> void;
@@ -69,7 +68,7 @@ private:
     // persistence
     auto static customAppsSettingsPath() -> QString;
     auto loadCustomApps() -> void;
-    auto saveCustomApps() const -> void;
+    auto saveCustomApps() const -> bool;
     auto refreshCustomAppsTable() -> void;
 
     // slots
@@ -81,7 +80,6 @@ private:
 private slots:
     auto onDownloadFinished() -> void;
     auto onStartFromRow(const QModelIndex& idxProxy) -> void;
-    auto onStopFromRow(const QModelIndex& idxProxy) -> void;
     auto onStopFromRunningTab(const QModelIndex& index) -> void;
     auto onStopAll() -> void;
     auto onSetTimer() -> void;
@@ -121,7 +119,6 @@ private:
     QHBoxLayout* m_topBar = nullptr;
     QTimer* m_updateTimer = nullptr;
     QVBoxLayout* m_layout = nullptr;
-    QProcess* m_proc = nullptr;
     QWidget* m_gamesTab = nullptr;
     QVBoxLayout* m_gamesLayout = nullptr;
     QHBoxLayout* m_searchRow = nullptr;
@@ -159,6 +156,8 @@ private:
     QPushButton* m_refreshBtn = nullptr;
     QPushButton* m_themeBtn = nullptr;
     QTableView* m_table = nullptr;
+    QJsonArray m_games;
+    QCheckBox* m_includeWindows = nullptr;
     GameModel* m_model = nullptr;
     QSortFilterProxyModel* m_proxy = nullptr;
 
